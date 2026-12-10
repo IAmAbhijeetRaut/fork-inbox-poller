@@ -9,7 +9,7 @@ const NOTION = 'https://api.notion.com/v1';
 const { NOTION_TOKEN, NOTION_INBOX_DATABASE_ID: DB, GH_PAT } = process.env;
 const TARGET_REPO = process.env.TARGET_REPO || 'IAmAbhijeetRaut/notion-fork-sync';
 const MAX_LINKS = 20;
-const SETTLE_MS = 90 * 1000;          // ignore rows edited in the last 90 seconds (you may still be typing)
+const SETTLE_MS = 30 * 1000;          // ignore rows edited in the last 30 seconds (a form row is complete at once; this covers typing in the table)
 const STUCK_MS = 25 * 60 * 1000;      // a row that stays Working this long is reported as failed
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -80,7 +80,7 @@ async function queryRows(filter) {
 }
 const patchRow = (id, properties) => notion(`/pages/${id}`, { method: 'PATCH', body: JSON.stringify({ properties }) });
 
-(async () => {
+async function pollOnce() {
   if (!NOTION_TOKEN || !DB || !GH_PAT) throw new Error('Missing NOTION_TOKEN, NOTION_INBOX_DATABASE_ID or GH_PAT');
 
   // 1) rows that are still Working: remember their links (so the same link is not sent twice) and rescue stuck ones
@@ -151,4 +151,21 @@ const patchRow = (id, properties) => notion(`/pages/${id}`, { method: 'PATCH', b
     await sleep(400);
   }
   console.log(`Fork Inbox poll: ${queued.length} queued row(s), ${sent} sent, ${answered} answered directly.`);
-})().catch(e => { console.error(e.message); process.exit(1); });
+}
+
+// GitHub's own timer is slow and unreliable, so one run keeps checking every 45 seconds for POLL_FOR_MINUTES
+// (the schedule only has to start a new run once an hour). With POLL_FOR_MINUTES unset it checks just once.
+(async () => {
+  const minutes = Number(process.env.POLL_FOR_MINUTES || 0);
+  const until = Date.now() + minutes * 60 * 1000;
+  let failures = 0;
+  for (;;) {
+    try { await pollOnce(); failures = 0; }
+    catch (e) {
+      console.error(e.message);
+      if (!minutes || ++failures >= 5) process.exit(1);   // a one-off hiccup is retried; repeated failures fail the run
+    }
+    if (Date.now() + 45000 >= until) break;
+    await sleep(45000);
+  }
+})();
