@@ -113,7 +113,9 @@ const patchRow = (id, properties) => notion(`/pages/${id}`, { method: 'PATCH', b
       await patchRow(row.id, { 'Status': { select: { name: 'Failed' } }, ...(hasTitle(row) ? {} : { 'Request': titleProp('No GitHub link found') }), 'Result': rt('No GitHub repo link found. Paste links like https://github.com/owner/repo (one or many, any separators).') });
       answered++; continue;
     }
-    const title = hasTitle(row) && !/github\.com/i.test(plain(row.properties.Request?.title)) ? {} : { 'Request': titleProp(summaryTitle([...links.values()])) };
+    const oldTitle = plain(row.properties.Request?.title).trim();
+    const autoTitle = !oldTitle || /github\.com/i.test(oldTitle) || /^new submission$/i.test(oldTitle);   // Notion names form rows "New submission"
+    const title = autoTitle ? { 'Request': titleProp(summaryTitle([...links.values()])) } : {};
 
     // a link that is already in another queued row, or is still being processed, is not sent twice
     const fresh = [];
