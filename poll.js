@@ -36,6 +36,16 @@ const github = (p, opts = {}) => request(`https://api.github.com${p}`, {
 
 const rt = (text) => ({ rich_text: text ? [{ type: 'text', text: { content: String(text).slice(0, 1900) } }] : [] });
 const plain = (arr) => (arr || []).map(x => x.plain_text || '').join('');
+// The links live in the "GitHub links" box; anything typed into the title is read as well, so older rows still work.
+const rowText = (row) => `${plain(row.properties['GitHub links']?.rich_text)}\n${plain(row.properties.Request?.title)}`.trim();
+const hasTitle = (row) => plain(row.properties.Request?.title).trim().length > 0;
+// A short readable title such as "unsloth, hindsight +3" so the list stays easy to scan.
+const summaryTitle = (urls) => {
+  const names = urls.map(u => u.split('/').pop());
+  const shown = names.slice(0, 3).join(', ');
+  return `${shown}${names.length > 3 ? ` +${names.length - 3}` : ''}`.slice(0, 180);
+};
+const titleProp = (text) => ({ title: [{ type: 'text', text: { content: text } }] });
 
 const NOT_REPO_OWNERS = new Set(['topics', 'orgs', 'sponsors', 'settings', 'features', 'marketplace', 'apps', 'collections', 'trending', 'login', 'about', 'pricing', 'explore', 'search', 'notifications', 'issues', 'pulls', 'new', 'join', 'enterprise', 'readme', 'security', 'codespaces', 'copilot']);
 
@@ -77,7 +87,7 @@ const patchRow = (id, properties) => notion(`/pages/${id}`, { method: 'PATCH', b
   const working = await queryRows({ property: 'Status', select: { equals: 'Working' } });
   const inProgress = new Set();
   for (const row of working) {
-    for (const key of parseLinks(plain(row.properties.Links?.title)).keys()) inProgress.add(key);
+    for (const key of parseLinks(rowText(row)).keys()) inProgress.add(key);
     if (Date.now() - new Date(row.last_edited_time).getTime() > STUCK_MS) {
       await patchRow(row.id, {
         'Status': { select: { name: 'Failed' } },
@@ -94,15 +104,16 @@ const patchRow = (id, properties) => notion(`/pages/${id}`, { method: 'PATCH', b
   let sent = 0, answered = 0;
 
   for (const row of queued) {
-    const text = plain(row.properties.Links?.title);
+    const text = rowText(row);
     if (!text.trim()) continue;                                                          // blank row, nothing to do yet
     if (Date.now() - new Date(row.last_edited_time).getTime() < SETTLE_MS) continue;     // still being edited
     const links = parseLinks(text);
 
     if (!links.size) {
-      await patchRow(row.id, { 'Status': { select: { name: 'Failed' } }, 'Result': rt('No GitHub repo link found. Paste links like https://github.com/owner/repo (one or many, any separators).') });
+      await patchRow(row.id, { 'Status': { select: { name: 'Failed' } }, ...(hasTitle(row) ? {} : { 'Request': titleProp('No GitHub link found') }), 'Result': rt('No GitHub repo link found. Paste links like https://github.com/owner/repo (one or many, any separators).') });
       answered++; continue;
     }
+    const title = hasTitle(row) && !/github\.com/i.test(plain(row.properties.Request?.title)) ? {} : { 'Request': titleProp(summaryTitle([...links.values()])) };
 
     // a link that is already in another queued row, or is still being processed, is not sent twice
     const fresh = [];
@@ -112,7 +123,7 @@ const patchRow = (id, properties) => notion(`/pages/${id}`, { method: 'PATCH', b
       else { fresh.push(url); seenThisRun.set(key, row.id); }
     }
     if (!fresh.length) {
-      await patchRow(row.id, { 'Status': { select: { name: 'Already forked' } }, 'Progress': rt('Nothing new to do'), 'Result': rt(`These links are already in another row that is queued or being processed:\n${dupes.join('\n')}`) });
+      await patchRow(row.id, { ...title, 'Status': { select: { name: 'Already forked' } }, 'Progress': rt('Nothing new to do'), 'Result': rt(`These links are already in another row that is queued or being processed:\n${dupes.join('\n')}`) });
       answered++; continue;
     }
 
@@ -129,6 +140,7 @@ const patchRow = (id, properties) => notion(`/pages/${id}`, { method: 'PATCH', b
     if (dupes.length) notes.push(`${dupes.length} link(s) skipped because they are in another row.`);
     if (extra > 0) notes.push(`Only the first ${MAX_LINKS} links were sent; add the other ${extra} in a new row.`);
     await patchRow(row.id, {
+      ...title,
       'Status': { select: { name: 'Working' } },
       'Progress': rt(`0 of ${used.length} links done`),
       'Result': rt(notes.join(' '))
