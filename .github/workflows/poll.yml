@@ -1,0 +1,46 @@
+name: Poll Fork Inbox
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: poll-fork-inbox
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check the Notion Fork Inbox
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_INBOX_DATABASE_ID: ${{ secrets.NOTION_INBOX_DATABASE_ID }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: node poll.js
+
+      # GitHub switches off scheduled runs in a public repo after 60 days without a commit.
+      # Once a week this step records a tiny heartbeat commit so the schedule stays on.
+      - name: Heartbeat
+        run: |
+          if [ "$(date -u +%u)" = "1" ] && [ "$(date -u +%H)" = "00" ]; then
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > heartbeat.txt
+            git config user.name "fork-inbox-poller"
+            git config user.email "fork-inbox-poller@users.noreply.github.com"
+            git add heartbeat.txt
+            git commit -m "heartbeat" || true
+            git push || true
+          fi
